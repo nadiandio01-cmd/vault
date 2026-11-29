@@ -322,7 +322,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   Future<void> save() async {
     try {
-      if (!await Gal.hasAccess()) await Gal.requestAccess();
       await Gal.putImage(img!.path);
       await finish(); // wipe the vault only after a successful save
     } catch (_) {
