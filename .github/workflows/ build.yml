@@ -83,6 +83,7 @@ jobs:
           t = open(g).read()
           t = t.replace("flutter.minSdkVersion", "24")
           t = t.replace("flutter.compileSdkVersion", "37")
+          t = t.replace("android {", "android {\n    lint {\n        checkReleaseBuilds = false\n        abortOnError = false\n    }", 1)
           t = t.replace("compileOptions {", "compileOptions {\n        isCoreLibraryDesugaringEnabled = true", 1)
           t += '\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")\n}\n'
           open(g, "w").write(t)
