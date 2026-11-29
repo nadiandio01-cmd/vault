@@ -7,6 +7,7 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:gal/gal.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:timezone/data/latest.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
@@ -17,6 +18,9 @@ const amber = Color(0xFFF2B134);
 const muted = Color(0xFFA3A9B8);
 
 final notifs = FlutterLocalNotificationsPlugin();
+
+const _mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+String dayText(DateTime d) => '${d.day} ${_mon[d.month - 1]}';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -91,18 +95,42 @@ class Vault {
   }
 
   static Future<void> _schedule(Duration d) async {
-    await notifs.zonedSchedule(
-      1,
-      'Your image is ready',
-      'Tap to reveal it.',
-      tz.TZDateTime.now(tz.UTC).add(d),
-      const NotificationDetails(
-        android: AndroidNotificationDetails('vault', 'Vault',
-            importance: Importance.high, priority: Priority.high),
-        iOS: DarwinNotificationDetails(),
-      ),
-      androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+    final when = tz.TZDateTime.now(tz.UTC).add(d);
+    const details = NotificationDetails(
+      android: AndroidNotificationDetails('vault', 'Vault',
+          importance: Importance.max, priority: Priority.high),
+      iOS: DarwinNotificationDetails(),
     );
+    // Try an exact alarm first; fall back to a flexible one if not allowed.
+    for (final mode in [
+      AndroidScheduleMode.alarmClock,
+      AndroidScheduleMode.exactAllowWhileIdle,
+      AndroidScheduleMode.inexactAllowWhileIdle,
+    ]) {
+      try {
+        await notifs.zonedSchedule(
+            1, 'Your image is ready', 'Tap to reveal it.', when, details,
+            androidScheduleMode: mode);
+        return;
+      } catch (_) {}
+    }
+  }
+
+  /// Asks for everything Android needs to deliver the alert on time.
+  /// Returns false if notifications are still blocked.
+  static Future<bool> ensureAlerts() async {
+    final a = notifs.resolvePlatformSpecificImplementation<
+        AndroidFlutterLocalNotificationsPlugin>();
+    if (a == null) return true;
+    var ok = await a.areNotificationsEnabled() ?? true;
+    if (!ok) ok = await a.requestNotificationsPermission() ?? false;
+    if (await a.canScheduleExactNotifications() == false) {
+      await a.requestExactAlarmsPermission();
+    }
+    if (!await Permission.ignoreBatteryOptimizations.isGranted) {
+      await Permission.ignoreBatteryOptimizations.request();
+    }
+    return ok;
   }
 
   static Future<void> setNotify(bool on, Duration rem) async {
@@ -194,20 +222,71 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (x != null) setState(() => picked = x);
   }
 
+  Future<void> pickDuration() async {
+    final d0 = TextEditingController(text: '0');
+    final h = TextEditingController(text: '6');
+    final m = TextEditingController(text: '0');
+    Widget field(TextEditingController c, String label) => Expanded(
+          child: TextField(
+              controller: c,
+              keyboardType: TextInputType.number,
+              decoration: InputDecoration(labelText: label)),
+        );
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Unlock in'),
+        content: Row(children: [
+          field(d0, 'Days'),
+          const SizedBox(width: 8),
+          field(h, 'Hours'),
+          const SizedBox(width: 8),
+          field(m, 'Min'),
+        ]),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('OK')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final d = Duration(
+        days: int.tryParse(d0.text) ?? 0,
+        hours: int.tryParse(h.text) ?? 0,
+        minutes: int.tryParse(m.text) ?? 0);
+    if (d <= Duration.zero) return;
+    setState(() {
+      choice = d;
+      choiceLabel =
+          'In ${d.inDays > 0 ? '${d.inDays}d ' : ''}${d.inHours % 24}h ${d.inMinutes % 60}m';
+    });
+  }
+
   Future<void> pickTime() async {
+    final now = DateTime.now();
+    final day = await showDatePicker(
+        context: context,
+        initialDate: now,
+        firstDate: now,
+        lastDate: now.add(const Duration(days: 365)));
+    if (day == null || !mounted) return;
     final t = await showTimePicker(
         context: context, initialTime: const TimeOfDay(hour: 18, minute: 0));
-    if (t == null) return;
-    final now = DateTime.now();
-    var at = DateTime(now.year, now.month, now.day, t.hour, t.minute);
-    if (!at.isAfter(now)) at = at.add(const Duration(days: 1));
+    if (t == null || !mounted) return;
+    final at = DateTime(day.year, day.month, day.day, t.hour, t.minute);
+    if (!at.isAfter(DateTime.now())) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Pick a time in the future.')));
+      return;
+    }
     setState(() {
-      choice = at.difference(now);
-      choiceLabel = 'At ${t.format(context)}';
+      choice = at.difference(DateTime.now());
+      choiceLabel = 'At ${dayText(at)}, ${t.format(context)}';
     });
   }
 
   Future<void> lockIt() async {
+    final alertsOk = await Vault.ensureAlerts();
     await Vault.lock(picked!, choice!);
     setState(() {
       picked = null;
@@ -215,6 +294,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       choiceLabel = null;
     });
     refresh();
+    if (!alertsOk && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: const Text('Notifications are off, so you will not be alerted.'),
+        action: SnackBarAction(label: 'Settings', onPressed: openAppSettings),
+        duration: const Duration(seconds: 8),
+      ));
+    }
   }
 
   Future<void> reveal() async {
@@ -264,7 +350,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   // ---- helpers ----
   String fmt(Duration d) {
     String t(int n) => n.toString().padLeft(2, '0');
-    return '${t(d.inHours)}:${t(d.inMinutes % 60)}:${t(d.inSeconds % 60)}';
+    final days = d.inDays > 0 ? '${d.inDays}d ' : '';
+    return '$days${t(d.inHours % 24)}:${t(d.inMinutes % 60)}:${t(d.inSeconds % 60)}';
   }
 
   Widget btn(String label, VoidCallback? onTap,
@@ -284,7 +371,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           ),
           textStyle: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
         ),
-        child: Text(label),
+        child: FittedBox(fit: BoxFit.scaleDown, child: Text(label)),
       ),
     );
   }
@@ -325,22 +412,31 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             const SizedBox(height: 14),
             Row(children: [
               Expanded(
-                child: btn('In 6h', picked == null ? null : () => setState(() {
-                      choice = const Duration(hours: 6);
-                      choiceLabel = 'In 6h';
-                    }),
-                    fill: choiceLabel == 'In 6h' ? amber : const Color(0xFF2A2F3B),
-                    text: choiceLabel == 'In 6h' ? bg : Colors.white),
+                child: btn(
+                    choiceLabel != null && choiceLabel!.startsWith('In')
+                        ? choiceLabel!
+                        : 'In …',
+                    picked == null ? null : pickDuration,
+                    fill: choiceLabel != null && choiceLabel!.startsWith('In')
+                        ? amber
+                        : const Color(0xFF2A2F3B),
+                    text: choiceLabel != null && choiceLabel!.startsWith('In')
+                        ? bg
+                        : Colors.white),
               ),
               const SizedBox(width: 10),
               Expanded(
                 child: btn(
-                    choiceLabel != null && choiceLabel != 'In 6h' ? choiceLabel! : 'At time…',
+                    choiceLabel != null && choiceLabel!.startsWith('At')
+                        ? choiceLabel!
+                        : 'At time…',
                     picked == null ? null : pickTime,
-                    fill: choiceLabel != null && choiceLabel != 'In 6h'
+                    fill: choiceLabel != null && choiceLabel!.startsWith('At')
                         ? amber
                         : const Color(0xFF2A2F3B),
-                    text: choiceLabel != null && choiceLabel != 'In 6h' ? bg : Colors.white),
+                    text: choiceLabel != null && choiceLabel!.startsWith('At')
+                        ? bg
+                        : Colors.white),
               ),
             ]),
             const SizedBox(height: 14),
@@ -358,10 +454,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
           const Icon(Icons.lock_outline, size: 72, color: amber),
           const SizedBox(height: 18),
-          Text(fmt(rem!),
-              style: const TextStyle(fontSize: 52, fontWeight: FontWeight.w300, letterSpacing: 2)),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(fmt(rem!),
+                style: const TextStyle(fontSize: 52, fontWeight: FontWeight.w300, letterSpacing: 2)),
+          ),
           const SizedBox(height: 18),
-          Text('Opens at ${TimeOfDay.fromDateTime(at).format(context)}',
+          Text('Opens ${dayText(at)}, ${TimeOfDay.fromDateTime(at).format(context)}',
               style: const TextStyle(fontSize: 18, color: muted)),
         ]),
       ),
@@ -373,6 +472,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           title: const Text('Notify me when it opens'),
           value: notify,
           onChanged: (v) async {
+            if (v) await Vault.ensureAlerts();
             await Vault.setNotify(v, rem!);
             refresh();
           },
