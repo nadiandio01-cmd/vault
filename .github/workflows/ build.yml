@@ -4,6 +4,9 @@ on:
   push:
   workflow_dispatch:
 
+env:
+  APP_NAME: "Resilient"
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -24,7 +27,7 @@ jobs:
           cp lib/main.dart /tmp/main.dart
           flutter create . --project-name vault --org com.example --platforms android
           cp /tmp/main.dart lib/main.dart
-          flutter pub add image_picker path_provider shared_preferences gal timezone:^0.10.0
+          flutter pub add image_picker path_provider shared_preferences gal permission_handler timezone:^0.10.0
           flutter pub add flutter_local_notifications:^19.0.0
 
       - name: Add native clock (Kotlin)
@@ -57,6 +60,9 @@ jobs:
           s = open(m).read()
           perms = '''<uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
               <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+              <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
+              <uses-permission android:name="android.permission.USE_EXACT_ALARM"/>
+              <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
               <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28"/>
               <application'''
           s = s.replace("<application", perms, 1)
@@ -80,6 +86,11 @@ jobs:
           t += '\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")\n}\n'
           open(g, "w").write(t)
           EOF
+
+      - name: Set app name
+        run: |
+          sed -i "s|android:label=\"vault\"|android:label=\"$APP_NAME\"|" android/app/src/main/AndroidManifest.xml
+          grep -n "android:label" android/app/src/main/AndroidManifest.xml
 
       - name: Build release APK
         run: flutter build apk --release
